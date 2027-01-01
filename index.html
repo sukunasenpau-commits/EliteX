@@ -959,99 +959,150 @@ function save(){var j=JSON.stringify(S);try{localStorage.setItem(KEY,j)}catch(e)
 function backupFileNow(unsupported){var bf=new File([backupJSON()],'EliteX.V2.0-backup-'+today()+'.json',{type:'application/json'}),done=function(msg){S.lastBk=today();save();toast(msg,unsupported?0:1,unsupported?1:0)};if(navigator.canShare&&navigator.canShare({files:[bf]})){navigator.share({files:[bf]}).then(function(){done(unsupported?'تمت مشاركة النسخة للحفظ؛ لن تتحدّث تلقائيًا في هذا التطبيق.':'تمت مشاركة ملف النسخة الاحتياطية')}).catch(function(e){toast(e&&e.name==='AbortError'?'أُلغيت مشاركة النسخة؛ لم يُسجل حفظها.':'تعذرت مشاركة ملف النسخة؛ حاول استخدام حفظ كملف.',0,1)});return}var bu=URL.createObjectURL(bf),ba=document.createElement('a');ba.href=bu;ba.download=bf.name;document.body.appendChild(ba);ba.click();setTimeout(function(){ba.remove();URL.revokeObjectURL(bu)},500);done(unsupported?'حُضّرت نسخة للتنزيل؛ الحفظ التلقائي غير مدعوم هنا.':'جهزت ملف النسخة الاحتياطية')}
 async function pickBackupFolder(){var fail=null;if(window.showDirectoryPicker){try{var h=await window.showDirectoryPicker({id:'elitex-v20-backup',mode:'readwrite'});BK_DIR=h;BK_FILE=null;keepBackupHandle('backupDir',h);var p=await h.requestPermission({mode:'readwrite'});if(p!=='granted'){toast('لم يُمنح إذن الكتابة للمجلد',0,1);return}var j=backupJSON(),f=await h.getFileHandle('EliteX.V2.0.json',{create:true}),w=await f.createWritable();await w.write(j);await w.close();toast('رُبط المجلد وستُحدّث النسخة تلقائيًا',1);return}catch(e){if(e&&e.name==='AbortError')return;fail=e}}if(window.showSaveFilePicker){try{var fh=await window.showSaveFilePicker({suggestedName:'EliteX.V2.0.json',types:[{description:'نسخة EliteX الاحتياطية',accept:{'application/json':['.json']}}]});BK_FILE=fh;BK_DIR=null;keepBackupHandle('backupFile',fh);var q=await fh.requestPermission({mode:'readwrite'});if(q!=='granted'){toast('لم يُمنح إذن الكتابة لملف النسخة',0,1);return}var wr=await fh.createWritable();await wr.write(backupJSON());await wr.close();toast('رُبط ملف النسخة وسيُحدّث تلقائيًا',1);return}catch(e){if(e&&e.name==='AbortError')return;fail=e}}if(fail)toast('تعذر ربط النسخة تلقائيًا؛ سأجهز ملفًا للحفظ.',0,1);backupFileNow(1)}
 function restoreBackupFolder(){idbOpen(function(d){if(!d)return;try{var st=d.transaction('k').objectStore('k'),q=st.get('backupDir'),f=st.get('backupFile');q.onsuccess=function(){if(q.result)BK_DIR=q.result};f.onsuccess=function(){if(f.result)BK_FILE=f.result}}catch(e){}})}
-/* ===== تسجيل دخول Google + نسخة سحابية تلقائية لكل حساب =====
-   الإعداد (مرة واحدة): أنشئ مشروع Firebase مجاني، فعّل Authentication > Google،
-   وFirestore، ثم الصق إعدادات مشروعك هنا بدل القيم الفارغة:
-   FIREBASE_CONFIG = {apiKey:"...", authDomain:"...", projectId:"...", storageBucket:"...", messagingSenderId:"...", appId:"..."}
-   وقواعد Firestore (تضمن أن كل حساب يرى نسخته فقط):
+/* ===== تسجيل دخول Google + نسخة سحابية لكل حساب (مصحّح) =====
+   الإعداد مرة واحدة: ضع إعدادات مشروع Firebase في FIREBASE_CONFIG.
+   قواعد Firestore:
    match /users/{uid}/elitex/save_v3 { allow read, write: if request.auth != null && request.auth.uid == uid; }
-   ملاحظة: تسجيل الدخول بـ Google يتطلب فتح الملف عبر https أو localhost،
-   وإضافة نطاق موقعك في Firebase > Authentication > Settings > Authorized domains. */
+   المنطق: لكل جهاز مرجع "آخر hash متزامن" (meta.hash) لكل حساب.
+   - جهاز لم يزامن هذا الحساب من قبل: السحابة تُسحب أولًا (لا رفع أعمى).
+   - تغيّر المحلي فقط: رفع. تغيّر السحابي فقط: سحب. تغيّر الاثنين: الأحدث يفوز.
+   - القراءة من الخادم دائمًا (لا من الكاش)؛ إن تعذرت الشبكة لا نسحب شيئًا. */
 var FIREBASE_CONFIG={apiKey:"AIzaSyBazktEKySYqSwNFl9srU5WoRtfcf6BUzQ",authDomain:"elitex-3d9fb.firebaseapp.com",projectId:"elitex-3d9fb",storageBucket:"elitex-3d9fb.firebasestorage.app",messagingSenderId:"313273696236",appId:"1:313273696236:web:24462b0fc54b4c7af80ac9"};
-var cloudUser=null,cloudReady=false,cloudApplying=false,cloudOwnsLocal=false,cloudTimer=null,cloudPending=null,cloudBusy=false,cloudLoginBusy=false,cloudLastHash="",cloudLastSyncAt=0,cloudLoginUid="";
-var CLOUD_META="elitex_cloud_meta_v1";
-function cloudConfigured(){try{return !!(FIREBASE_CONFIG&&FIREBASE_CONFIG.apiKey&&FIREBASE_CONFIG.authDomain&&FIREBASE_CONFIG.projectId&&FIREBASE_CONFIG.appId&&window.firebase&&firebase.auth&&firebase.firestore)}catch(e){return false}}
+var CLOUD_META="elitex_cloud_meta_v2",CLOUD_SAFETY="elitex_pre_cloud_copy_v1";
+var cloudUser=null,cloudReady=false,cloudApplying=false,cloudTimer=null,cloudPending=null,cloudBusy=false,cloudLastSyncAt=0,cloudChain=Promise.resolve();
+function cloudConfigured(){try{return !!(FIREBASE_CONFIG.apiKey&&FIREBASE_CONFIG.authDomain&&FIREBASE_CONFIG.projectId&&FIREBASE_CONFIG.appId&&window.firebase&&firebase.auth&&firebase.firestore)}catch(e){return false}}
 function cloudMetaGet(){try{return JSON.parse(localStorage.getItem(CLOUD_META))||{}}catch(e){return{}}}
 function cloudMetaSet(m){try{localStorage.setItem(CLOUD_META,JSON.stringify(m))}catch(e){}}
-function cloudHash(s){try{return bkHash(s)}catch(e){return String((s||"").length)}}
-function cloudDocRef(){return firebase.firestore().collection("users").doc(cloudUser.uid).collection("elitex").doc("save_v3")}
-function cloudStatusTxt(){if(!cloudConfigured())return"غير مُعدّ بعد";if(cloudUser)return cloudLastSyncAt?("آخر مزامنة: "+new Date(cloudLastSyncAt).toLocaleString("ar")+" — النسخ التلقائي يعمل"):"متصل — ستُرفع نسختك تلقائيًا";return"غير مسجل الدخول"}
+function cloudHash(s){return bkHash(s)}
+function cloudDocRef(uid){return firebase.firestore().collection("users").doc(uid).collection("elitex").doc("save_v3")}
+function cloudQueue(fn){cloudChain=cloudChain.then(fn,fn);return cloudChain}
+async function cloudGetRemote(uid){
+ var snap=await cloudDocRef(uid).get({source:"server"}); // لا نقرأ من الكاش أبدًا
+ if(!snap.exists)return null;
+ var d=snap.data()||{};
+ return{data:d.data||"",hash:d.hash||"",updatedAt:+d.updatedAt||0};
+}
+function cloudParse(text){var r=bkParseImport(text);return r.err?null:r.data}
+function cloudSerialize(j){
+ if(typeof LZString!=="undefined"&&LZString.compressToEncodedURIComponent)return"ELITEX-COMPRESSED-V1:"+cloudHash(j)+":"+LZString.compressToEncodedURIComponent(j);
+ return j;
+}
+async function cloudPush(uid,j){
+ var h=cloudHash(j),now=Date.now();
+ await cloudDocRef(uid).set({data:cloudSerialize(j),hash:h,updatedAt:now,app:"EliteX.V2.0",email:(cloudUser&&cloudUser.email)||""});
+ var m=cloudMetaGet();m.uid=uid;m.owned=true;m.hash=h;m.dirtySince=0;cloudMetaSet(m);
+ cloudLastSyncAt=now;
+}
+function cloudStatusTxt(){
+ if(!cloudConfigured())return"غير مُعدّ بعد";
+ if(cloudUser)return cloudLastSyncAt?("آخر مزامنة: "+new Date(cloudLastSyncAt).toLocaleString("ar")+(cloudReady?" — النسخ التلقائي يعمل":" — بانتظار الاتصال")):"متصل — جارٍ التحقق من نسختك السحابية";
+ return"غير مسجل الدخول";
+}
 function cloudHtml(){
- if(!cloudConfigured())return'<div class="panel"><h2>[ حساب Google والنسخ السحابي ]</h2><div class="pts">ميزة تسجيل الدخول بـ Google تحتاج إعداد Firebase مرة واحدة (5 دقائق): الصق إعدادات مشروعك في FIREBASE_CONFIG أعلى قسم السحابة داخل الملف. حتى يتم الإعداد، كل شيء آخر — الحفظ المحلي والنسخ اليدوي المضغوط وملف النسخة — يعمل كما هو تمامًا.</div><div class="pts">الحالة: '+esc(cloudStatusTxt())+'</div></div>';
- if(cloudUser)return'<div class="panel"><h2>[ حساب Google والنسخ السحابي ]</h2><div class="pts">مسجل الدخول: <b>'+esc(cloudUser.email||"")+'</b></div><div class="pts">'+esc(cloudStatusTxt())+'</div><div class="pts">كل تعديل يُحفظ تلقائيًا في نسختك السحابية الخاصة. عند تسجيل الدخول من أي جهاز آخر ستعود لك كل بياناتك كما هي.</div><div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"><button data-a="cloudSync" style="flex:1">مزامنة الآن</button><button data-a="cloudLogout" style="flex:1">تسجيل الخروج</button></div></div>';
- return'<div class="panel"><h2>[ حساب Google والنسخ السحابي ]</h2><div class="pts">سجّل دخولك بحساب Google ليصبح لكل حساب نسخة احتياطية تلقائية خاصة به: أول ما تسجل الدخول ترجع لك كل بياناتك السابقة، وأي تقدم جديد يُرفع تلقائيًا.</div><div class="pts">الحالة: '+esc(cloudStatusTxt())+'</div><button data-a="cloudLogin" style="width:100%;margin-top:8px">تسجيل الدخول بـ Google</button></div>'}
+ if(!cloudConfigured())return'<div class="panel"><h2>[ حساب Google والنسخ السحابي ]</h2><div class="pts">ميزة تسجيل الدخول بـ Google تحتاج إعداد Firebase مرة واحدة: الصق إعدادات مشروعك في FIREBASE_CONFIG. حتى ذلك، الحفظ المحلي والنسخ اليدوي يعملان كما هما.</div><div class="pts">الحالة: '+esc(cloudStatusTxt())+'</div></div>';
+ if(cloudUser)return'<div class="panel"><h2>[ حساب Google والنسخ السحابي ]</h2><div class="pts">مسجل الدخول: <b>'+esc(cloudUser.email||"")+'</b></div><div class="pts">'+esc(cloudStatusTxt())+'</div><div class="pts">كل تعديل يُحفظ تلقائيًا في نسختك السحابية الخاصة، وعند الدخول من أي جهاز تُستعاد بياناتك.</div><div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"><button data-a="cloudSync" style="flex:1">مزامنة الآن</button><button data-a="cloudLogout" style="flex:1">تسجيل الخروج</button></div></div>';
+ return'<div class="panel"><h2>[ حساب Google والنسخ السحابي ]</h2><div class="pts">سجّل دخولك بحساب Google ليصبح لكل حساب نسخة احتياطية تلقائية خاصة به.</div><div class="pts">الحالة: '+esc(cloudStatusTxt())+'</div><button data-a="cloudLogin" style="width:100%;margin-top:8px">تسجيل الدخول بـ Google</button></div>';
+}
+function cloudHtmlRefresh(){try{if(S)draw()}catch(e){}}
 function cloudLogin(){
- if(!cloudConfigured()){toast("النسخة السحابية غير مُعدّة بعد: الصق FIREBASE_CONFIG في الملف أولًا",0,1);return}
+ if(!cloudConfigured()){toast("النسخة السحابية غير مُعدّة بعد: الصق FIREBASE_CONFIG أولًا",0,1);return}
  var prov=new firebase.auth.GoogleAuthProvider();prov.setCustomParameters({prompt:"select_account"});
  firebase.auth().signInWithPopup(prov).catch(function(e){
-   if(e&&(e.code==="auth/popup-blocked"||e.code==="auth/cancelled-popup-request"||e.code==="auth/operation-not-supported-in-this-environment")){try{firebase.auth().signInWithRedirect(prov)}catch(x){toast("تعذر تسجيل الدخول: افتح الملف عبر https أو localhost",0,1)}}
-   else if(e&&e.code!=="auth/popup-closed-by-user")toast("تعذر تسجيل الدخول بـ Google: "+(e.message||e.code||e),0,1)})}
-function cloudLogout(){if(!cloudConfigured())return;try{cloudPending=null;clearTimeout(cloudTimer);firebase.auth().signOut().then(function(){toast("تم تسجيل الخروج. بياناتك المحلية باقية كما هي")}).catch(function(e){toast("تعذر تسجيل الخروج",0,1)})}catch(e){}}
+  if(e&&(e.code==="auth/popup-blocked"||e.code==="auth/cancelled-popup-request"||e.code==="auth/operation-not-supported-in-this-environment")){
+   firebase.auth().signInWithRedirect(prov).catch(function(x){toast("تعذر تسجيل الدخول: "+(x.message||x.code),0,1)})}
+  else if(e&&e.code!=="auth/popup-closed-by-user")toast("تعذر تسجيل الدخول بـ Google: "+(e.message||e.code),0,1)});
+}
+function cloudLogout(){
+ if(!cloudConfigured())return;
+ clearTimeout(cloudTimer);cloudPending=null;
+ firebase.auth().signOut().then(function(){toast("تم تسجيل الخروج. بياناتك المحلية باقية كما هي")}).catch(function(){toast("تعذر تسجيل الخروج",0,1)});
+}
+/* يُستدعى من save() بعد كل حفظ محلي */
 window.cloudAfterSave=function(j){
- if(!cloudUser||!cloudReady||cloudApplying||!cloudOwnsLocal)return;
- var meta=cloudMetaGet();meta.uid=cloudUser.uid;meta.localEditedAt=Date.now();cloudMetaSet(meta);
- if(cloudHash(j)===cloudLastHash)return;
- cloudPending=j;clearTimeout(cloudTimer);cloudTimer=setTimeout(function(){cloudUpload(false)},900)}
-async function cloudUpload(force){
- if(!cloudUser){if(force)toast("سجل الدخول بـ Google أولًا",0,1);return false}
- if(cloudBusy)return false;
- var j=cloudPending||backupJSON(),h=cloudHash(j);
- if(!force&&h===cloudLastHash)return true;
- cloudBusy=true;cloudPending=null;
+ if(!cloudUser||!cloudReady||cloudApplying)return;
+ var m=cloudMetaGet();if(m.uid!==cloudUser.uid||!m.owned)return;
+ var h=cloudHash(j);
+ if(h===m.hash){if(m.dirtySince){m.dirtySince=0;cloudMetaSet(m)}cloudPending=null;return}
+ if(!m.dirtySince){m.dirtySince=Date.now();cloudMetaSet(m)}
+ cloudPending=j;clearTimeout(cloudTimer);cloudTimer=setTimeout(cloudUpload,900);
+};
+async function cloudUpload(){
+ if(!cloudUser||!cloudReady||cloudBusy)return;
+ var j=cloudPending||backupJSON();cloudPending=null;cloudBusy=true;
+ try{await cloudPush(cloudUser.uid,j)}
+ catch(e){console.warn("Cloud upload failed",e);cloudPending=cloudPending||j}
+ finally{cloudBusy=false;if(cloudPending){clearTimeout(cloudTimer);cloudTimer=setTimeout(cloudUpload,5000)}}
+}
+/* المقارنة والقرار: يُستدعى عند كل فتح للتطبيق وعند تسجيل الدخول والمزامنة اليدوية */
+async function cloudReconcile(user,force){
+ var uid=user.uid,prev=cloudMetaGet(),m;
+ if(prev.uid===uid)m=prev;
+ else m={uid:uid,owned:!prev.uid,hash:null,dirtySince:0}; // الجهاز لم يعرف حسابًا من قبل => يملك بياناته؛ وإلا بياناته تخص حسابًا آخر
+ cloudMetaSet(m);
+ var remote=await cloudGetRemote(uid);
+ var localRaw=backupJSON(),lh=cloudHash(localRaw);
+ var remoteObj=remote?cloudParse(remote.data):null;
+ var remoteOk=!!(remoteObj&&remoteObj.stats&&remoteObj.quests);
+ var act;
+ if(!remoteOk){
+  act=(m.owned||force)?"push":"none";
+ }else if(!m.hash){
+  act=(lh===remote.hash)?"adopt":"pull"; // جهاز جديد لهذا الحساب: السحابة أولًا
+ }else{
+  var localChanged=lh!==m.hash,remoteChanged=remote.hash!==m.hash;
+  if(!localChanged&&!remoteChanged)act="adopt";
+  else if(localChanged&&!remoteChanged)act="push";
+  else if(!localChanged&&remoteChanged)act="pull";
+  else act=((m.dirtySince||0)>remote.updatedAt)?"push":"pull";
+ }
+ if(act==="push"){await cloudPush(uid,backupJSON());return act}
+ if(act==="none"){m=cloudMetaGet();m.uid=uid;m.owned=false;cloudMetaSet(m);return act}
+ if(act==="adopt"){m={uid:uid,owned:true,hash:remote?remote.hash:lh,dirtySince:0};cloudMetaSet(m);return act}
+ // pull: احتفظ بنسخة أمان من المحلي ثم اكتب السحابة في التخزين المحلي وأعد تحميل الحالة
+ try{localStorage.setItem(CLOUD_SAFETY,localRaw)}catch(e){}
+ cloudApplying=true;
  try{
-  var now=Date.now();
-  await cloudDocRef().set({data:j,hash:h,updatedAt:now,email:cloudUser.email||"",app:"EliteX.V2.0"});
-  cloudLastHash=h;cloudLastSyncAt=now;cloudOwnsLocal=true;
-  var meta=cloudMetaGet();meta.uid=cloudUser.uid;meta.hash=h;meta.updatedAt=now;meta.remoteUpdatedAt=now;cloudMetaSet(meta);
-  if(force){toast("تم حفظ نسختك السحابية في حسابك",1);if(S&&S.tab==="set")draw()}
-  return true
- }catch(e){console.warn("Cloud backup failed",e);cloudPending=j;if(force)toast("تعذر الرفع السحابي، سأعيد المحاولة مع كل حفظ قادم",0,1);return false}
- finally{cloudBusy=false;if(cloudPending&&cloudUser){clearTimeout(cloudTimer);cloudTimer=setTimeout(function(){cloudUpload(false)},2000)}}}
-async function cloudSyncNow(){
- if(!cloudConfigured()){cloudHtmlRefresh();return}
- if(!cloudUser){cloudLogin();return}
- cloudOwnsLocal=true;cloudPending=backupJSON();
- var ok=await cloudUpload(true);if(!ok)toast("تعذرت المزامنة الآن",0,1)}
-function cloudHtmlRefresh(){if(S&&S.tab==="set")draw()}
+  localStorage.setItem(KEY,JSON.stringify(remoteObj)); // load() يقرأ من localStorage
+  load();daily();save();
+ }finally{cloudApplying=false}
+ m={uid:uid,owned:true,hash:remote.hash,dirtySince:0};cloudMetaSet(m);
+ cloudLastSyncAt=remote.updatedAt||Date.now();
+ return act;
+}
 async function cloudOnUser(user){
- cloudUser=user||null;
- if(!user){cloudLastHash="";cloudLoginUid="";cloudReady=false;cloudOwnsLocal=false;cloudHtmlRefresh();return}
- if(cloudLoginBusy&&cloudLoginUid===user.uid)return;
- if(cloudLoginUid&&cloudLoginUid!==user.uid){cloudLastHash="";cloudLastSyncAt=0;cloudOwnsLocal=false;cloudPending=null}
- cloudLoginBusy=true;cloudLoginUid=user.uid;cloudReady=false;
+ cloudUser=user||null;cloudReady=false;clearTimeout(cloudTimer);cloudPending=null;
+ if(!user){cloudHtmlRefresh();return}
  try{
-  var snap=await cloudDocRef().get();
-  var meta=cloudMetaGet(),local=backupJSON(),lh=cloudHash(local);
-  var boundToThis=(meta.uid===user.uid);
-  if(snap.exists){
-   var remote=snap.data()||{},rdata=remote.data||"",rAt=+remote.updatedAt||0,parsed=null;
-   try{parsed=JSON.parse(rdata)}catch(e){}
-   if(parsed&&parsed.stats&&parsed.quests){
-    var localEditedAfterRemote=boundToThis&&meta.localEditedAt&&meta.localEditedAt>rAt&&lh!==remote.hash;
-    if(lh===remote.hash){cloudLastHash=lh;cloudLastSyncAt=rAt;cloudOwnsLocal=true;meta.uid=user.uid;meta.hash=lh;meta.updatedAt=rAt;meta.remoteUpdatedAt=rAt;cloudMetaSet(meta)}
-    else if(localEditedAfterRemote){cloudOwnsLocal=true;cloudLastHash="";cloudPending=local;await cloudUpload(false)}
-    else{
-     cloudApplying=true;
-     try{S=parsed;load();daily()}catch(e){console.warn(e)}
-     cloudApplying=false;cloudOwnsLocal=true;cloudLastHash=remote.hash||cloudHash(rdata);cloudLastSyncAt=rAt;
-     meta=cloudMetaGet();meta.uid=user.uid;meta.hash=cloudLastHash;meta.updatedAt=rAt;meta.remoteUpdatedAt=rAt;meta.localEditedAt=rAt;cloudMetaSet(meta);
-     try{save()}catch(e){}
-     toast("مرحبًا "+esc(user.email||"")+"<br>تمت استعادة كل تقدمك من نسختك السحابية",1)}
-   }else{cloudOwnsLocal=boundToThis;if(boundToThis){cloudLastHash="";cloudPending=local;await cloudUpload(false)}}
-  }else{
-   if(!meta.uid){cloudOwnsLocal=true;cloudLastHash="";cloudPending=local;var upOk=await cloudUpload(false);if(upOk)toast("تم حفظ تقدمك الحالي تلقائيًا في حساب Google",1)}
-   else if(boundToThis){cloudOwnsLocal=true;cloudLastHash="";cloudPending=local;await cloudUpload(false)}
-   else{cloudOwnsLocal=false;toast("هذا الحساب جديد على هذا الجهاز؛ تقدم الجهاز الحالي لا يخصه فلن يُرفع تلقائيًا. استخدم مزامنة الآن إن أردت رفعه لهذا الحساب",0,1)}
-  }
- }catch(e){console.warn("Cloud restore failed",e);toast("تعذر جلب نسختك السحابية الآن؛ بياناتك المحلية لم تتغير",0,1)}
- finally{cloudReady=true;cloudLoginBusy=false;cloudHtmlRefresh()}}
+  var act=await cloudReconcile(user,false);
+  cloudReady=true;
+  if(act==="pull")toast("مرحبًا "+esc(user.email||"")+"<br>تمت استعادة كل تقدمك من نسختك السحابية",1);
+  else if(act==="none")toast("هذا الحساب لا يملك نسخة سحابية بعد، وبيانات هذا الجهاز تخص حساب آخر فلم تُرفع. اضغط مزامنة الآن لرفعها",0,1);
+ }catch(e){
+  console.warn("Cloud reconcile failed",e);cloudReady=false;
+  toast("تعذر الوصول للسحابة الآن. بياناتك المحلية محفوظة، وستُزامن تلقائيًا عند عودة الاتصال",0,1);
+ }finally{cloudHtmlRefresh()}
+}
+function cloudSyncNow(){
+ if(!cloudConfigured())return;
+ if(!cloudUser){cloudLogin();return}
+ cloudQueue(async function(){
+  try{await cloudReconcile(cloudUser,true);cloudReady=true;toast("تمت المزامنة مع سحابتك",1)}
+  catch(e){console.warn(e);toast("تعذرت المزامنة الآن",0,1)}
+  finally{cloudHtmlRefresh()}
+ });
+}
 function cloudInit(){
  if(!cloudConfigured())return;
  try{
   if(!firebase.apps.length)firebase.initializeApp(FIREBASE_CONFIG);
-  firebase.auth().onAuthStateChanged(function(u){cloudOnUser(u).catch(function(e){console.warn(e)})});
- }catch(e){console.warn("Cloud init failed",e)}}
-
+  var auth=firebase.auth();
+  try{auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(function(){})}catch(e){}
+  try{auth.getRedirectResult().catch(function(e){console.warn(e)})}catch(e){}
+  // يعمل عند كل فتح للتطبيق: Firebase يستعيد الجلسة المحفوظة ثم يستدعي هذا بعد معرفة الـ uid
+  auth.onAuthStateChanged(function(u){cloudQueue(function(){return cloudOnUser(u)})});
+  window.addEventListener("online",function(){if(cloudUser&&!cloudReady)cloudQueue(function(){return cloudOnUser(cloudUser)})});
+ }catch(e){console.warn("Cloud init failed",e)}
+}
 
 function need(l){return Math.min(270,119+l)}
 function rank(l){return l<150?'D':l<1200?'C':l<5000?'B':l<7000?'A':'A+'}
@@ -2037,6 +2088,6 @@ body::after{opacity:.27!important;transform:translate3d(2%,1%,0) scale(1.07);ani
 #app .workout-overlay{position:fixed!important;inset:0!important;z-index:10001!important;display:block!important;overflow:auto!important}
 #app .workout-box{position:relative!important;z-index:1!important}
 </style>
-<script>window.__CF$cv$params={r:'a7290d1f5952845d',t:'MTc5ODcxNzY2NQ==',u:'01a2cbed70cd747eab93d18912fe9e06',ut:'CloU6mVogr4fNQzsTepyy4_xjkhRLYh9wOgXfQuc6S5eOWYLbkQIPEzDhSL5Wq_NWSSxk_P6L-DpEGpLt5rZuk4f-r-2QvFZtRB7Uiwxx4bw98LBSjBHpJeoExoBDGZhMGS4ndjm7ezrkxwUgk719Drxa5UdE9rql4TjbaoBKYl4SRRezAsSkQ2J_CoX2ECK1A',i:60};(function(){if(!document.body)return;var l=window.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/precursor/main.js?ray=a7290d1f5952845d',s=document.createElement('script');s.src=o?new URL(u,o).href:u;document.head.appendChild(s);})();</script><script>window.__CF$cv$params={r:'a733143e8c766dc0',t:'MTc5ODgyMjgxNA==',u:'01a2d231e4b473e1ba9ee1b7273c6dc7',ut:'ChG36NlUU2CE_Dy-kXTKLgMx78FT33vwviDCfGW11bJvLekHeXlqV5LUJV6HlgJiRXtih7Jcq-6NC2o8sFQGJ465Z-ylH_V4n6OXQDX_2l3UCneQX8F0xeaGZ6hRgjZNV3KlmYZYOROC7-VV4ia64jMduoiX8UsjRpyEcz4YmkHf-CKVanYP6ESei_agOqt-4A',i:60};(function(){if(!document.body)return;var l=window.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/precursor/main.js?ray=a733143e8c766dc0',s=document.createElement('script');s.src=o?new URL(u,o).href:u;document.head.appendChild(s);})();</script></body>
+<script>window.__CF$cv$params={r:'a7290d1f5952845d',t:'MTc5ODcxNzY2NQ==',u:'01a2cbed70cd747eab93d18912fe9e06',ut:'CloU6mVogr4fNQzsTepyy4_xjkhRLYh9wOgXfQuc6S5eOWYLbkQIPEzDhSL5Wq_NWSSxk_P6L-DpEGpLt5rZuk4f-r-2QvFZtRB7Uiwxx4bw98LBSjBHpJeoExoBDGZhMGS4ndjm7ezrkxwUgk719Drxa5UdE9rql4TjbaoBKYl4SRRezAsSkQ2J_CoX2ECK1A',i:60};(function(){if(!document.body)return;var l=window.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/precursor/main.js?ray=a7290d1f5952845d',s=document.createElement('script');s.src=o?new URL(u,o).href:u;document.head.appendChild(s);})();</script><script>window.__CF$cv$params={r:'a73366341c0dd137',t:'MTc5ODgyNjE3MQ==',u:'01a2d2651de7732381a03ab94975b0fb',ut:'Cnlf7E6R4I8q1NewI52-0IhKQUcpw-iPH2EmvM_UcQoh98edxwz4irxRVSOJ_9FX6nU4JSeoWT0PLxivAGfenau9Gj9waL5kW1j9vJR8IbBoOLzSro--fJYbFJV-QkclJCZL8YT6F-J9mEyyDpJD9v_QIe5HWMsBACrZFdoEtQL642pe0zEYloce42k5_BuYWQ',i:60};(function(){if(!document.body)return;var l=window.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/precursor/main.js?ray=a73366341c0dd137',s=document.createElement('script');s.src=o?new URL(u,o).href:u;document.head.appendChild(s);})();</script></body>
 </html>
 
